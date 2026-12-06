@@ -1,4 +1,4 @@
 # Desktop Activity Agent requirements
-requests>=2.31.0
+requests>=2.34.2
 psutil>=5.9.0
 watchdog>=4.0.0
