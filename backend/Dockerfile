@@ -1,5 +1,5 @@
 # One image for both Python services: the WorkFlowOS API (default command) and the Demo CRM.
-FROM python:3.12-slim
+FROM python:3.15-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
