@@ -25,9 +25,16 @@ The **Action Catalog** ([backend/app/services/action_catalog.py](backend/app/ser
 |---|---|---|---|
 | `gmail.search_email` | Gmail search route `#search/<query>` | GmailApiExecutor (read-only) | low |
 | `gmail.download_attachment` | completed download from Gmail | GmailApiExecutor → sandbox | medium |
+| `gmail.add_label` | label applied in Gmail ("Label as" → Apply) | GmailLabelExecutor (opt-in, adds user labels only) | medium |
 | `crm.find_customer` | CRM page `/ui/customers/<id>` or `?q=` | CrmApiExecutor | low |
 | `crm.update_customer_record` | CRM form submit (status field) | CrmApiExecutor | high, confirmation required |
+| `hubspot.find_contact` | HubSpot contact record page or contacts-list search | HubSpotApiExecutor | low |
+| `hubspot.update_contact` | property saved on a HubSpot contact record | HubSpotApiExecutor | high, confirmation required |
+| `hubspot.add_note` | note saved on a HubSpot contact record | HubSpotApiExecutor | medium |
+| `files.save_to_folder` | file saved into the shared folder the desktop agent watches | SharedFolderExecutor | medium, never overwrites |
+| `sheets.append_row` | the same Google Sheet opened in each recorded run | GoogleSheetsExecutor (opt-in, the sheet chosen in Settings) | medium, appends only |
 | `slack.send_notification` | message sent in `app.slack.com/client/<team>/<channel>` | SlackApiExecutor | medium |
+| `slack.reply_in_thread` | message sent from a thread's reply box | SlackApiExecutor (under this run's own message) | medium |
 
 - Events are classified deterministically (URL and metadata rules, with no LLM involved). A classified event becomes a DNA step such as `gmail:search_email` with `catalog_action` set. Its parameters (search query, customer, status, channel) become DNA variables.
 - The LLM only describes the workflow. It cannot rename, drop or re-route an executable step: the validator rejects output that omits one, and the spec takes action names and risk levels from the catalog.
@@ -40,7 +47,7 @@ The **Action Catalog** ([backend/app/services/action_catalog.py](backend/app/ser
 ```
 backend/            FastAPI backend: pipeline services, executors, verifiers, Demo CRM (+ browser UI)
 desktop-agent/      Windows window/file collectors, event queue, demo scripts
-  browser_extension/  Chrome/Edge extension that reports Gmail/CRM/Slack actions
+  browser_extension/  Chrome/Edge extension that reports Gmail/CRM/HubSpot/Slack actions
 frontend/           React + TypeScript dashboard (pages/, components/, api.ts)
 tests/              pytest suite (isolated: never touches your databases or live services)
 docs/               Architecture and development notes
@@ -134,6 +141,7 @@ Once a workflow that starts with a Gmail search is approved, open **Automations*
 - While the backend runs, it checks Gmail on the trigger's interval (default 60 s, minimum 30 s; read-only). Every new matching email appears in the **Inbox** as a run waiting for approval. Nothing runs until you approve it.
 - **Approve & run** executes the workflow for that exact email: the attachment download uses that email's message id, never "the newest match". The run is then verified and fed into the reliability profile.
 - If the CRM has no customer for the sender, or several possible ones, the run **pauses** and asks you to pick the customer. It then continues from that step. **Cancel run** stops it instead.
+- Each check is incremental. Gmail's change log says whether anything arrived since the last check; only then does WorkFlowOS list the matching emails, across every page of results. Up to 50 new emails are queued per check, oldest first, and the rest follow on the next checks, so a burst of emails is never skipped.
 - **Check now** polls immediately. A trigger only considers emails received after it was created, unless you choose a look-back window.
 - API: `/api/automation/triggers` and `/api/automation/runs` (see `/docs`). Polling is scheduled by the worker. Set `TRIGGER_POLLER_ENABLED=false` to turn it off.
 
@@ -153,8 +161,14 @@ Slow or external work runs in a background **worker**, not inside web requests: 
 |---|---|---|
 | Gemini (optional) | `GEMINI_API_KEY`, `GEMINI_MODEL` in `.env` | Without a key an offline deterministic interpreter is used |
 | Gmail (read-only) | **Settings > Integrations > Connect Gmail** | See below. Older alternative: `credentials.json` + `python scripts/gmail_login.py` |
-| Slack | **Settings > Integrations > Slack** | Bot token (`xoxb-`) with `chat:write` (+ `channels:history` for verification); checked with Slack before saving. `SLACK_BOT_TOKEN`/`SLACK_CHANNEL_ID` still work as a fallback |
+| Gmail labeling (optional) | **Settings > Integrations > Gmail > Allow labeling**, then **Reconnect Gmail** | Adds the `gmail.modify` permission, used only to *add* labels you created to processed emails. Off by default |
+| Google Sheets (optional) | **Settings > Integrations > Gmail > Allow Google Sheets**, then **Reconnect Gmail**, then **Google Sheets**: paste the sheet's link, pick the tab and columns | Adds the `spreadsheets` permission. Each run appends one row (plain text, never formulas) to that one sheet; existing cells are never changed. A workflow recorded with a different sheet is blocked |
+| Slack | **Settings > Integrations > Slack** | Bot token (`xoxb-`) with `chat:write` (+ `channels:history` for verification). Add `channels:read` (and `groups:read` for private channels) to pick the channel from a list; without them, type the channel ID. Settings warns when the bot is not in the chosen channel. `SLACK_BOT_TOKEN`/`SLACK_CHANNEL_ID` still work as a fallback |
+| HubSpot | **Settings > Integrations > HubSpot** | Service key with `crm.objects.contacts.read`, `crm.objects.contacts.write`, `crm.schemas.contacts.read`; then choose the contact property that "Update contact" writes. `HUBSPOT_ACCESS_TOKEN` works as a fallback |
+| Shared folder | **Settings > Integrations > Shared folder** | A folder on the WorkFlowOS server (with Docker, mount it into the `api` and `worker` containers). `SHARED_FOLDER_PATH` works as a fallback. Set `SHARED_FOLDER_DIRECTORY` for the desktop agent so saving files there is observed |
 | CRM | `CRM_API_BASE_URL`, `CRM_WEB_BASE_URL` | Defaults to the bundled Demo CRM on port 8001 |
+
+**Connecting HubSpot:** in HubSpot, create a service key with the three contact scopes above (legacy private apps can no longer be created; an existing private-app token also works) and paste it in Settings. Saving checks the key. Then click **Choose property** to pick the contact property that "Update contact" steps write, and optionally a default value. Adding notes may need the notes scope on some accounts: if HubSpot refuses, the step is reported as blocked with `MISSING_SCOPE` and nothing else changes. Observing HubSpot in the browser is best effort, since HubSpot does not document its page structure; execution uses only the documented API.
 
 **Connecting Gmail** (once per installation):
 
@@ -162,7 +176,7 @@ Slow or external work runs in a background **worker**, not inside web requests: 
 2. Add the redirect URI shown in Settings as an *authorized redirect URI*: `PUBLIC_API_URL` + `/api/integrations/gmail/callback` (default `http://localhost:8000/api/integrations/gmail/callback`).
 3. Paste the client ID and secret into Settings, click **Connect Gmail**, and approve read-only access.
 
-The sign-in uses PKCE and a single-use state that expires after 10 minutes. Only the `gmail.readonly` scope is requested. **Disconnect** revokes the token at Google.
+The sign-in uses PKCE and a single-use state that expires after 10 minutes. Only the `gmail.readonly` scope is requested, unless an admin turns on **Allow labeling**: then `gmail.modify` is requested too, and WorkFlowOS uses it only to add user labels (never system labels such as Trash, Spam or Inbox, and never to send, delete, archive or move email). Unticking it on Google's consent screen keeps Gmail read-only; label steps are then blocked with a clear message. **Disconnect** revokes the token at Google.
 
 Credentials saved in Settings are encrypted with `WORKFLOWOS_SECRET_KEY`, or with a key file created next to the database. Back up that key separately from the database: without it, saved integrations must be connected again. Settings take precedence over the older `.env` and `token.json` setup. Environment variables take precedence over `.env`. Never commit `.env`, `credentials.json`, `token.json` or `*.secret.key` (they are git-ignored).
 
@@ -186,6 +200,20 @@ Each test session uses a throwaway database, CRM database and sandbox, and strip
 
 The observation-to-execution bridge is covered by [tests/backend/test_observed_to_execution.py](tests/backend/test_observed_to_execution.py) and [tests/backend/test_observed_to_execution_api.py](tests/backend/test_observed_to_execution_api.py). They feed recorded browser sessions through the whole pipeline, check that the discovered workflow matches the reference spec in [reference_workflow.py](backend/app/services/reference_workflow.py), and then execute and verify it.
 
+### Live tests (real accounts, off by default)
+
+`python -m pytest tests -q` never calls a real service: secrets and Phase 3 settings are scrubbed from the environment. To check the integrations against real test accounts, set the variables below (in `.env` or the shell) and run with `WORKFLOWOS_LIVE_TESTS=1`. Each test is skipped when its variables are missing, and the live tests only read, except the Slack ones, which post a message and a thread reply to the given channel.
+
+| Test | Variables |
+|---|---|
+| Slack post, thread reply, channel list | `SLACK_BOT_TOKEN`, `SLACK_CHANNEL_ID` (a test channel) |
+| HubSpot access, contact search, properties | `HUBSPOT_ACCESS_TOKEN`, optional `WORKFLOWOS_LIVE_HUBSPOT_EMAIL` (a contact that exists) |
+| Gmail labels and Google Sheets metadata | `WORKFLOWOS_LIVE_GOOGLE_TOKEN` (an authorized-user JSON file granted the opt-in scopes), optional `WORKFLOWOS_LIVE_SHEET_ID` |
+
+```powershell
+$env:PYTHONPATH=".;backend;desktop-agent"; $env:WORKFLOWOS_LIVE_TESTS="1"; python -m pytest tests -q -m live
+```
+
 ## Database and migrations
 
 WorkFlowOS uses SQLite by default (`DATABASE_PATH`, default `workflowos.db`). Set `DATABASE_URL` to use Postgres instead (`postgresql+psycopg://user:password@host:5432/db`).
@@ -207,12 +235,17 @@ cd backend
 alembic revision --autogenerate -m "describe the change"
 ```
 
-## Adding a new executable action
+## Adding an integration or an action
 
-1. Add a `CatalogAction` to `ACTION_CATALOG` (executor name, risk, parameters, outputs).
-2. Teach `classify_event()` how the action looks when a person does it (URL pattern, download source, form submit).
-3. Make sure the executor declares the action in `supported_actions`. If needed, map its outputs to context keys in `ExecutionEngine`.
-4. Add a classification test and extend the recorded-session tests.
+Each external tool is one module in [backend/app/integrations](backend/app/integrations) (see `gmail.py`, `demo_crm.py`, `hubspot.py`, `files.py`, `google_sheets.py`, `slack.py`). The action catalog, the event classifier, the executor and verifier registries, `/api/status` and the dashboard's connection list are all built from these modules.
+
+1. **Actions:** declare a `CatalogAction` for each thing the tool can do. Give it an id `<integration key>.<action>`, its executor's name, a risk level, parameters and outputs.
+2. **Recognising it:** write a classifier that recognises the action in observed activity (URL pattern, download source or form submit), returning `None` for anything else.
+3. **Doing and checking it:** add factories for the executor, which must declare each action in `supported_actions`, and for a read-only verifier. If later steps need the action's outputs, map them to context keys in `ExecutionEngine`.
+4. **Status:** add a status check, which returns whether the tool is connected plus a hint and never credentials. Then add the module to `INTEGRATIONS` in `app/integrations/__init__.py`.
+5. **Settings:** credentials go in the encrypted credential store (`credential_store.py`); non-secret choices (a channel, a property, a folder, a sheet) go in a record's metadata. Add admin-only routes in `api/integrations.py`, list them in `ROUTE_POLICY` (`security.py`), and a card in `frontend/src/pages/SettingsPage.tsx`. A permission that is not always needed is opt-in: request it only after an admin allows it, and block the step (with what to do) until it is granted.
+6. **Rules every executor follows:** a dry run makes no external call; missing setup or permission is `BLOCKED` before anything changes; values that differ per run come from upstream outputs (`{message_id}`, `{slack_ts}`), never from a recording; ambiguous lookups return `NEEDS_INPUT`.
+7. **Tests:** add classification and execution tests against a fake of the tool's API (see `test_hubspot.py`), plus a recorded routine in `services/observed_sessions.py` that is discovered and run end to end. `tests/backend/test_integrations_framework.py` then checks the new module automatically: namespaced action ids, exact executor routing, registry membership, and classifiers that don't overlap. Tests that need a real account are marked `@pytest.mark.live` (see below).
 
 More detail: [docs/architecture.md](docs/architecture.md), [docs/development.md](docs/development.md).
 

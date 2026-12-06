@@ -76,3 +76,168 @@ def build_observed_events(start: datetime = datetime(2026, 9, 28, 9, 0, tzinfo=t
     for i, s in enumerate(SESSIONS):
         events.extend(build_session_events(start + timedelta(hours=i), s["customer_id"], s["email"], s["invoice"], s["msg"]))
     return events
+
+
+# --------------------------------------------------------- the same routine, done in HubSpot
+
+HUBSPOT_PORTAL = "4812345"
+HUBSPOT_CONTACT_IDS = ["90001", "90002", "90003"]  # one per entry in SESSIONS
+
+
+def build_hubspot_session_events(start: datetime, contact_id: str, email: str, invoice: str, msg: str) -> List[ActivityEvent]:
+    """Gmail search + attachment -> HubSpot contact: set a property, add a note -> Slack."""
+    t = start
+    step = timedelta(seconds=7)
+    base = f"https://app.hubspot.com/contacts/{HUBSPOT_PORTAL}"
+    record = f"{base}/record/0-1/{contact_id}"
+    return [
+        _event(t, ActivityEventType.WINDOW_FOCUSED, "Gmail", window_title="Inbox - Gmail - Google Chrome"),
+        _event(t + step, ActivityEventType.BROWSER_NAVIGATION, "Google Chrome", url=GMAIL_SEARCH_URL),
+        _event(t + 2 * step, ActivityEventType.BROWSER_NAVIGATION, "Google Chrome", url=f"{GMAIL_SEARCH_URL}/{msg}"),
+        _event(
+            t + 3 * step,
+            ActivityEventType.FILE_DOWNLOADED,
+            "Google Chrome",
+            url="https://mail.google.com/mail/u/0?ui=2&ik=4f1c2&attid=0.1&disp=safe",
+            file_name=invoice,
+        ),
+        _event(
+            t + 4 * step,
+            ActivityEventType.BROWSER_NAVIGATION,
+            "Google Chrome",
+            url=f"{base}/objects/0-1/views/all/list?query={email.replace('@', '%40')}",
+        ),
+        _event(t + 5 * step, ActivityEventType.BROWSER_NAVIGATION, "Google Chrome", url=record),
+        _event(
+            t + 6 * step,
+            ActivityEventType.FORM_SUBMITTED,
+            "Google Chrome",
+            url=record,
+            form_fields={"kind": "property", "property": "replacement_status", "value": "processed"},
+        ),
+        _event(t + 7 * step, ActivityEventType.FORM_SUBMITTED, "Google Chrome", url=record, form_fields={"kind": "note"}),
+        _event(t + 8 * step, ActivityEventType.WINDOW_FOCUSED, "Slack", window_title="ops-replacements (Channel) - Slack"),
+        _event(
+            t + 9 * step,
+            ActivityEventType.FORM_SUBMITTED,
+            "Google Chrome",
+            url=f"https://app.slack.com/client/T0WORKFLOW/{SLACK_CHANNEL}",
+        ),
+    ]
+
+
+def build_observed_hubspot_events(start: datetime = datetime(2026, 11, 2, 9, 0, tzinfo=timezone.utc)) -> List[ActivityEvent]:
+    events: List[ActivityEvent] = []
+    for i, (s, contact_id) in enumerate(zip(SESSIONS, HUBSPOT_CONTACT_IDS)):
+        events.extend(build_hubspot_session_events(start + timedelta(hours=i), contact_id, s["email"], s["invoice"], s["msg"]))
+    return events
+
+
+SHARED_FOLDER_DIR = r"S:\Team\Invoices"  # what the desktop agent watches with SHARED_FOLDER_DIRECTORY
+
+
+def build_folder_session_events(start: datetime, invoice: str, msg: str) -> List[ActivityEvent]:
+    """Gmail search + attachment -> the file is put into the team's shared folder -> Slack."""
+    t = start
+    step = timedelta(seconds=7)
+    return [
+        _event(t, ActivityEventType.WINDOW_FOCUSED, "Gmail", window_title="Inbox - Gmail - Google Chrome"),
+        _event(t + step, ActivityEventType.BROWSER_NAVIGATION, "Google Chrome", url=GMAIL_SEARCH_URL),
+        _event(t + 2 * step, ActivityEventType.BROWSER_NAVIGATION, "Google Chrome", url=f"{GMAIL_SEARCH_URL}/{msg}"),
+        _event(
+            t + 3 * step,
+            ActivityEventType.FILE_DOWNLOADED,
+            "Google Chrome",
+            url="https://mail.google.com/mail/u/0?ui=2&ik=4f1c2&attid=0.1&disp=safe",
+            file_name=invoice,
+        ),
+        ActivityEvent(
+            event_type=ActivityEventType.FILE_CREATED,
+            timestamp=t + 4 * step,
+            application="File System",
+            source="desktop_agent",
+            metadata={
+                "file_name": invoice,
+                "file_path": SHARED_FOLDER_DIR + "\\" + invoice,
+                "directory": SHARED_FOLDER_DIR,
+                "collector": "FileSystemCollector",
+                "folder_role": "shared",
+            },
+        ),
+        _event(t + 5 * step, ActivityEventType.WINDOW_FOCUSED, "Slack", window_title="ops-replacements (Channel) - Slack"),
+        _event(t + 6 * step, ActivityEventType.FORM_SUBMITTED, "Google Chrome", url=f"https://app.slack.com/client/T0WORKFLOW/{SLACK_CHANNEL}"),
+    ]
+
+
+def build_observed_folder_events(start: datetime = datetime(2026, 11, 9, 9, 0, tzinfo=timezone.utc)) -> List[ActivityEvent]:
+    events: List[ActivityEvent] = []
+    for i, s in enumerate(SESSIONS):
+        events.extend(build_folder_session_events(start + timedelta(hours=i), s["invoice"], s["msg"]))
+    return events
+
+
+def build_thread_session_events(start: datetime, invoice: str, msg: str) -> List[ActivityEvent]:
+    """Gmail attachment -> 'received' in Slack -> filed in the shared folder -> 'done' as a thread reply."""
+    session = build_folder_session_events(start, invoice, msg)
+    download, saved, slack_focus, slack_send = session[3], session[4], session[5], session[6]
+    step = timedelta(seconds=7)
+    t = download.timestamp
+    slack_url = slack_send.metadata["url"]
+    return session[:4] + [
+        _event(t + step, ActivityEventType.WINDOW_FOCUSED, "Slack", window_title=slack_focus.metadata["window_title"]),
+        _event(t + 2 * step, ActivityEventType.FORM_SUBMITTED, "Google Chrome", url=slack_url),
+        saved.model_copy(update={"timestamp": t + 3 * step, "event_id": f"{saved.event_id}-t"}),
+        _event(t + 4 * step, ActivityEventType.FORM_SUBMITTED, "Google Chrome", url=slack_url, form_fields={"kind": "thread_reply"}),
+    ]
+
+
+def build_observed_thread_events(start: datetime = datetime(2026, 11, 16, 9, 0, tzinfo=timezone.utc)) -> List[ActivityEvent]:
+    events: List[ActivityEvent] = []
+    for i, s in enumerate(SESSIONS):
+        events.extend(build_thread_session_events(start + timedelta(hours=i), s["invoice"], s["msg"]))
+    return events
+
+
+PROCESSED_LABEL = "Processed"
+
+
+def build_label_session_events(start: datetime, invoice: str, msg: str) -> List[ActivityEvent]:
+    """Gmail attachment -> label the email 'Processed' -> Slack."""
+    session = build_folder_session_events(start, invoice, msg)
+    labeled = _event(
+        session[3].timestamp + timedelta(seconds=3),
+        ActivityEventType.FORM_SUBMITTED,
+        "Google Chrome",
+        url=f"{GMAIL_SEARCH_URL}/{msg}",
+        form_fields={"kind": "label_added", "label": PROCESSED_LABEL},
+    )
+    return session[:4] + [labeled] + session[5:]
+
+
+def build_observed_label_events(start: datetime = datetime(2026, 11, 18, 9, 0, tzinfo=timezone.utc)) -> List[ActivityEvent]:
+    events: List[ActivityEvent] = []
+    for i, s in enumerate(SESSIONS):
+        events.extend(build_label_session_events(start + timedelta(hours=i), s["invoice"], s["msg"]))
+    return events
+
+
+LOG_SPREADSHEET_ID = "1WfOsLogSheet0000000000000000000000000000ab"
+
+
+def build_sheet_session_events(start: datetime, invoice: str, msg: str) -> List[ActivityEvent]:
+    """Gmail attachment -> open the team's log sheet (a row is typed there) -> Slack."""
+    session = build_folder_session_events(start, invoice, msg)
+    opened = _event(
+        session[3].timestamp + timedelta(seconds=3),
+        ActivityEventType.BROWSER_NAVIGATION,
+        "Google Chrome",
+        url=f"https://docs.google.com/spreadsheets/d/{LOG_SPREADSHEET_ID}",
+    )
+    return session[:4] + [opened] + session[5:]
+
+
+def build_observed_sheet_events(start: datetime = datetime(2026, 11, 20, 9, 0, tzinfo=timezone.utc)) -> List[ActivityEvent]:
+    events: List[ActivityEvent] = []
+    for i, s in enumerate(SESSIONS):
+        events.extend(build_sheet_session_events(start + timedelta(hours=i), s["invoice"], s["msg"]))
+    return events

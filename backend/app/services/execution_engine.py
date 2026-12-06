@@ -422,6 +422,36 @@ class ExecutionEngine:
                         if cust.get("email"):
                             context.resolved_parameters["customer_email"] = cust.get("email")
 
+                elif act_norm == "find_contact":
+                    contact = step_result.output.get("contact")
+                    if contact and isinstance(contact, dict):
+                        context.resolved_parameters["contact_id"] = contact.get("contact_id")
+                        context.resolved_parameters["contact_name"] = contact.get("name")
+                        context.resolved_parameters["customer_name"] = contact.get("name")
+                        if contact.get("email"):
+                            context.resolved_parameters["contact_email"] = contact.get("email")
+                            context.resolved_parameters["customer_email"] = contact.get("email")
+
+                elif act_norm == "update_contact":
+                    context.resolved_parameters["hubspot_updated"] = True
+
+                elif act_norm == "add_note":
+                    if step_result.output.get("note_id"):
+                        context.resolved_parameters["note_id"] = step_result.output.get("note_id")
+
+                elif act_norm == "append_row":
+                    if step_result.output.get("updated_range"):
+                        context.resolved_parameters["sheet_row_range"] = step_result.output.get("updated_range")
+
+                elif act_norm == "add_label":
+                    if step_result.output.get("label_id"):
+                        context.resolved_parameters["gmail_label"] = step_result.output.get("label")
+
+                elif act_norm == "save_to_folder":
+                    if step_result.output.get("saved_path"):
+                        context.resolved_parameters["saved_file"] = step_result.output.get("saved_path")
+                        context.resolved_parameters["saved_file_name"] = step_result.output.get("file_name")
+
                 elif act_norm in ("update_customer_record", "update_customer"):
                     cust = step_result.output.get("customer")
                     if cust and isinstance(cust, dict):
@@ -431,6 +461,13 @@ class ExecutionEngine:
                 elif act_norm in ("send_notification", "notify"):
                     if step_result.output.get("ts"):
                         context.resolved_parameters["slack_ts"] = step_result.output.get("ts")
+                        # where the message is, so a later reply_in_thread goes under it
+                        context.resolved_parameters["slack_channel"] = step_result.output.get("channel")
+
+                elif act_norm == "reply_in_thread":
+                    # never overwrites slack_ts: further replies stay in the same thread
+                    if step_result.output.get("ts"):
+                        context.resolved_parameters["slack_reply_ts"] = step_result.output.get("ts")
 
             # Human intervention: the step could not decide safely on its own (e.g. no CRM customer,
             # or several). Pause here; remaining steps are neither run nor skipped, so the run can

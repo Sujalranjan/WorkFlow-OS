@@ -60,13 +60,17 @@ export interface IntegrationState {
   connected: boolean;
   detail: string;
 }
-export interface SystemStatus {
-  gmail: IntegrationState;
-  slack: IntegrationState;
-  crm: IntegrationState;
+export interface IntegrationInfo {
+  key: string;
+  name: string;
+  role: string;
+}
+/** One entry per integration key (gmail, crm, slack, ...) plus `ai`. */
+export type SystemStatus = {
   ai: IntegrationState;
   email_polling: boolean;
-}
+  integrations: IntegrationInfo[];
+} & Record<string, IntegrationState | boolean | IntegrationInfo[] | undefined>;
 export const getStatus = () => request<SystemStatus>('/api/status');
 
 // --- activity & discovery -----------------------------------------------------------
@@ -310,15 +314,62 @@ export interface Integrations {
     client_source: 'settings' | 'file' | null;
     client_id: string | null;
     redirect_uri: string;
+    /** Opted in to labeling (Settings) / Google granted gmail.modify at the last Connect Gmail. */
+    labels_allowed: boolean;
+    can_label: boolean;
+    sheets_allowed: boolean;
+    can_use_sheets: boolean;
+  };
+  sheets: {
+    configured: boolean;
+    spreadsheet_id: string | null;
+    title: string | null;
+    sheet: string | null;
+    columns: string[];
+    available_columns: string[];
+    updated_at: string | null;
+    updated_by: string | null;
   };
   slack: {
     configured: boolean;
     source: 'settings' | 'environment' | null;
     channel_id: string | null;
+    channel_name: string | null;
+    /** Whether the bot was in the channel when it was saved; null when the token cannot tell. */
+    bot_in_channel: boolean | null;
     team: string | null;
     updated_at: string | null;
     updated_by: string | null;
   };
+  files: {
+    configured: boolean;
+    source: 'settings' | 'environment' | null;
+    folder: string | null;
+    /** The folder exists and WorkFlowOS can write to it (checked on every load). */
+    ready: boolean;
+    detail: string;
+    updated_at: string | null;
+    updated_by: string | null;
+  };
+  hubspot: {
+    configured: boolean;
+    source: 'settings' | 'environment' | null;
+    portal_id: number | null;
+    ui_domain: string | null;
+    status_property: string | null;
+    status_property_label: string | null;
+    status_value: string | null;
+    updated_at: string | null;
+    updated_by: string | null;
+  };
+}
+
+/** A writable HubSpot contact property (for choosing which one update_contact writes). */
+export interface HubSpotProperty {
+  name: string;
+  label: string;
+  type: string;
+  options: string[];
 }
 
 export const getIntegrations = () => request<Integrations>('/api/integrations');
@@ -328,6 +379,35 @@ export const removeGmailClient = () => request<Integrations>('/api/integrations/
 export const startGmailConnect = () =>
   post<{ authorization_url: string }>('/api/integrations/gmail/connect', { return_to: window.location.origin });
 export const disconnectGmail = () => request<Integrations>('/api/integrations/gmail', { method: 'DELETE' });
-export const saveSlack = (bot_token: string, channel_id: string) =>
-  request<Integrations>('/api/integrations/slack', { method: 'PUT', body: JSON.stringify({ bot_token, channel_id }) });
+export interface SlackChannels {
+  can_list: boolean;
+  channels: { id: string; name: string; is_private: boolean; is_member: boolean }[];
+  notes: string[];
+}
+/** Channels for the picker; pass the token being set up, or null to use the saved one. */
+export const listSlackChannels = (bot_token: string | null) =>
+  post<SlackChannels>('/api/integrations/slack/channels', bot_token ? { bot_token } : {});
+/** bot_token null keeps the saved token (changing only the channel). */
+export const saveSlack = (bot_token: string | null, channel_id: string) =>
+  request<Integrations>('/api/integrations/slack', {
+    method: 'PUT',
+    body: JSON.stringify(bot_token ? { bot_token, channel_id } : { channel_id }),
+  });
 export const removeSlack = () => request<Integrations>('/api/integrations/slack', { method: 'DELETE' });
+export const saveHubSpot = (access_token: string) =>
+  request<Integrations>('/api/integrations/hubspot', { method: 'PUT', body: JSON.stringify({ access_token }) });
+export const getHubSpotProperties = () => request<HubSpotProperty[]>('/api/integrations/hubspot/properties');
+export const saveHubSpotSettings = (status_property: string, status_value: string | null) =>
+  request<Integrations>('/api/integrations/hubspot/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ status_property, status_value }),
+  });
+export const removeHubSpot = () => request<Integrations>('/api/integrations/hubspot', { method: 'DELETE' });
+export const saveSharedFolder = (folder: string) =>
+  request<Integrations>('/api/integrations/files', { method: 'PUT', body: JSON.stringify({ folder }) });
+export const removeSharedFolder = () => request<Integrations>('/api/integrations/files', { method: 'DELETE' });
+export const saveGmailOptions = (options: { allow_labels?: boolean; allow_sheets?: boolean }) =>
+  request<Integrations>('/api/integrations/gmail/options', { method: 'PUT', body: JSON.stringify(options) });
+export const saveSheet = (spreadsheet: string, sheet: string, columns: string[]) =>
+  request<Integrations>('/api/integrations/sheets', { method: 'PUT', body: JSON.stringify({ spreadsheet, sheet, columns }) });
+export const removeSheet = () => request<Integrations>('/api/integrations/sheets', { method: 'DELETE' });

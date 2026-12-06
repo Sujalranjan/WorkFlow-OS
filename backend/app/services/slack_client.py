@@ -11,6 +11,7 @@ SECURITY & GOVERNANCE:
 - Channel IDs must come from validated parameters or explicit environment configuration.
 """
 
+import contextlib
 from datetime import datetime, timezone
 import logging
 import os
@@ -106,10 +107,11 @@ class SlackApiClient:
     def default_channel_id(self, value: Optional[str]) -> None:
         self._explicit_channel = value
 
-    def _get_client(self) -> httpx.Client:
-        """Returns the configured HTTP client."""
+    def _get_client(self):
+        """A context manager yielding the HTTP client. An injected client is shared across calls and
+        left open (its owner closes it); otherwise a fresh client is created and closed per call."""
         if self._custom_client is not None:
-            return self._custom_client
+            return contextlib.nullcontext(self._custom_client)
         return httpx.Client(timeout=self.timeout)
 
     def _get_auth_headers(self) -> Dict[str, str]:
@@ -149,6 +151,64 @@ class SlackApiClient:
             return None
         return data if data.get("ok") is True else None
 
+    def channel_info(self, channel_id: str) -> Dict[str, Any]:
+        """conversations.info for one channel: {id, name, is_private, is_member}. Needs channels:read
+        (groups:read for private channels); raises SlackApiError with Slack's error code otherwise."""
+        headers = self._get_auth_headers()
+        try:
+            with self._get_client() as client:
+                data = client.get(f"{self.base_url}/conversations.info", headers=headers, params={"channel": channel_id}).json()
+        except (httpx.HTTPError, ValueError) as e:
+            raise SlackConnectionError(f"Slack unreachable: {type(e).__name__}") from e
+        if not data.get("ok"):
+            raise SlackApiError(str(data.get("error") or "unknown_error"))
+        c = data.get("channel") or {}
+        return {"id": c.get("id"), "name": c.get("name"), "is_private": bool(c.get("is_private")), "is_member": bool(c.get("is_member"))}
+
+    def list_channels(self, max_channels: int = 2000) -> Tuple[List[Dict[str, Any]], List[str]]:
+        """Channels the bot can see, for the Settings picker: ([{id, name, is_private, is_member}], notes).
+
+        Public channels need `channels:read`; without it this raises SlackApiError('missing_scope')
+        and Settings falls back to typing the channel id. Private channels need `groups:read` and are
+        skipped (with a note) when that scope is missing. Archived channels are left out.
+        """
+        headers = self._get_auth_headers()
+        channels: List[Dict[str, Any]] = []
+        notes: List[str] = []
+        with self._get_client() as client:
+            for kind in ("public_channel", "private_channel"):
+                cursor = ""
+                while len(channels) < max_channels:
+                    params = {"types": kind, "exclude_archived": "true", "limit": "200"}
+                    if cursor:
+                        params["cursor"] = cursor
+                    try:
+                        data = client.get(f"{self.base_url}/conversations.list", headers=headers, params=params).json()
+                    except (httpx.HTTPError, ValueError) as e:
+                        raise SlackConnectionError(f"Slack unreachable: {type(e).__name__}") from e
+                    if not data.get("ok"):
+                        error = str(data.get("error") or "unknown_error")
+                        if kind == "private_channel" and error == "missing_scope":
+                            notes.append("Private channels are not listed: add the groups:read scope to see them.")
+                            break
+                        raise SlackApiError(error)
+                    for c in data.get("channels") or []:
+                        channels.append(
+                            {
+                                "id": c.get("id"),
+                                "name": c.get("name"),
+                                "is_private": bool(c.get("is_private")),
+                                "is_member": bool(c.get("is_member")),
+                            }
+                        )
+                    cursor = ((data.get("response_metadata") or {}).get("next_cursor") or "").strip()
+                    if not cursor:
+                        break
+        if len(channels) >= max_channels:
+            notes.append(f"Only the first {max_channels} channels are listed; type the channel id for others.")
+        channels.sort(key=lambda c: (not c["is_member"], str(c["name"] or "").lower()))
+        return channels[:max_channels], notes
+
     def is_healthy(self) -> bool:
         """Checks Slack API connectivity via auth.test."""
         if not self._bot_token:
@@ -168,6 +228,7 @@ class SlackApiClient:
         text: str = "",
         blocks: Optional[List[Dict[str, Any]]] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        thread_ts: Optional[str] = None,
     ) -> SlackNotificationResult:
         """Sends a notification to a Slack channel via chat.postMessage.
 
@@ -176,6 +237,7 @@ class SlackApiClient:
             text: Notification message content.
             blocks: Optional Block Kit components.
             metadata: Optional structured metadata.
+            thread_ts: Post as a reply in the thread of this message (same channel).
 
         Returns:
             SlackNotificationResult: Structured response with success status and message ts.
@@ -195,6 +257,8 @@ class SlackApiClient:
             payload["blocks"] = blocks
         if metadata:
             payload["metadata"] = metadata
+        if thread_ts:
+            payload["thread_ts"] = str(thread_ts)
 
         # 2. HTTP POST
         try:
@@ -257,6 +321,25 @@ class SlackApiClient:
             message=data.get("message"),
             status_code=resp.status_code,
         )
+
+    def verify_reply(self, channel: str, parent_ts: str, reply_ts: str) -> Tuple[bool, Optional[Dict[str, Any]], str]:
+        """Confirms a reply exists in the thread of `parent_ts` (conversations.replies; same
+        channels:history / groups:history scope as verify_message). Returns (found, message, reason)."""
+        if not channel or not parent_ts or not reply_ts:
+            return False, None, "Invalid channel or timestamps for verification."
+        headers = self._get_auth_headers()
+        params = {"channel": channel, "ts": parent_ts, "oldest": reply_ts, "latest": reply_ts, "inclusive": "true", "limit": 10}
+        try:
+            with self._get_client() as client:
+                data = client.get(f"{self.base_url}/conversations.replies", headers=headers, params=params).json()
+        except Exception as e:
+            return False, None, f"Failed to query Slack API for verification: {type(e).__name__}"
+        if not data.get("ok"):
+            return False, None, f"Slack verification query failed: {data.get('error', 'unknown_error')}"
+        for msg in data.get("messages") or []:
+            if str(msg.get("ts")) == str(reply_ts) and str(msg.get("thread_ts")) == str(parent_ts) and str(reply_ts) != str(parent_ts):
+                return True, msg, f"Reply '{reply_ts}' confirmed in the thread of '{parent_ts}' in channel '{channel}'."
+        return False, None, f"Reply '{reply_ts}' not found in the thread of '{parent_ts}' in channel '{channel}'."
 
     def verify_message(
         self,
