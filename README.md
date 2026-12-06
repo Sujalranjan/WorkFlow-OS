@@ -1,8 +1,17 @@
 # WorkFlowOS
 
 [![CI](https://github.com/Sujalranjan/WorkFlow-OS/actions/workflows/ci.yml/badge.svg)](https://github.com/Sujalranjan/WorkFlow-OS/actions/workflows/ci.yml)
+[![Security](https://github.com/Sujalranjan/WorkFlow-OS/actions/workflows/security.yml/badge.svg)](https://github.com/Sujalranjan/WorkFlow-OS/actions/workflows/security.yml)
 
-WorkFlowOS watches the routine work you do across apps, finds the parts you repeat, turns them into a workflow you approve, and then runs that workflow for you through real integrations (Gmail, a CRM, Slack), with a dry run first. After that, an email trigger queues a run for each new matching email. You approve each run, and a run stops to ask you whenever it can't decide safely (for example, an unknown customer).
+WorkFlowOS watches the routine work you do across apps, finds the parts you repeat, turns them into a workflow you approve, and then runs that workflow for you through real integrations (Gmail, HubSpot or a demo CRM, Slack, Google Sheets, a shared folder), with a dry run first. After that, an email trigger queues a run for each new matching email. You approve each run, and a run stops to ask you whenever it can't decide safely (for example, an unknown customer).
+
+**Highlights**
+
+- **Learns from observation, not prompts:** a desktop agent and browser extension record structured events; repeated routines are found deterministically and turned into workflows. An LLM only describes them, and its output is validated against what was observed.
+- **Safe by construction:** a fixed action catalog is the only path to execution, every workflow (and every edited version) needs human approval, runs fail closed, ambiguous lookups pause for a person, and work that may have changed an external system is never retried automatically.
+- **Real integrations, least privilege:** Gmail read-only by default (labeling and Sheets are opt-in permissions), HubSpot, Slack (channel picker, thread replies, Add to Slack), Google Sheets, a shared folder; every action is independently verified after the run.
+- **Workflow editor with versioning:** change steps and input sources, checked against the catalog; each save is a new version that must be approved again.
+- **Production-ready for one team:** Postgres with migrations, a job queue with leases and workers, HTTPS deployment with Caddy, readiness checks, Prometheus metrics, Slack alerts, backups, security headers, CodeQL and dependency audits. 440+ tests on SQLite and Postgres in CI.
 
 ```mermaid
 flowchart LR
@@ -10,7 +19,7 @@ flowchart LR
     D --> I[Interpret<br/>Gemini, checked against<br/>what was observed]
     I --> A{Approve<br/>workflow}
     A --> R[Run<br/>manually or on<br/>new email, approved]
-    R --> X[Gmail · CRM · Slack]
+    R --> X[Gmail · HubSpot / CRM · Slack<br/>Sheets · shared folder]
     X --> V[Verify<br/>independent re-reads]
     V --> L[Reliability]
 ```
@@ -84,6 +93,10 @@ This starts Postgres, the API (http://localhost:8000/docs), the Demo CRM (http:/
   ```
   Restore a dump with `docker compose exec -T postgres pg_restore -U workflowos -d workflowos --clean < workflowos-YYYY-MM-DD.dump`.
 - Logs are JSON, one object per line, with a `request_id` that is also returned in the `X-Request-ID` response header: `docker compose logs -f api`.
+
+## Deploy to production
+
+`docker-compose.prod.yml` adds Caddy in front: automatic HTTPS (Let's Encrypt) on your domain, the dashboard and API on one origin, Secure cookies, no other ports published, API docs and `/metrics` not exposed. Readiness (`/health/ready`), Prometheus metrics, a **System** page and Slack alerts cover monitoring; `scripts/backup.sh` / `scripts/restore.sh` handle backups. Step by step: [docs/deployment.md](docs/deployment.md). Security overview: [SECURITY.md](SECURITY.md).
 
 ## Run locally
 
@@ -169,7 +182,7 @@ Slow or external work runs in a background **worker**, not inside web requests: 
 | Gmail (read-only) | **Settings > Integrations > Connect Gmail** | See below. Older alternative: `credentials.json` + `python scripts/gmail_login.py` |
 | Gmail labeling (optional) | **Settings > Integrations > Gmail > Allow labeling**, then **Reconnect Gmail** | Adds the `gmail.modify` permission, used only to *add* labels you created to processed emails. Off by default |
 | Google Sheets (optional) | **Settings > Integrations > Gmail > Allow Google Sheets**, then **Reconnect Gmail**, then **Google Sheets**: paste the sheet's link, pick the tab and columns | Adds the `spreadsheets` permission. Each run appends one row (plain text, never formulas) to that one sheet; existing cells are never changed. A workflow recorded with a different sheet is blocked |
-| Slack | **Settings > Integrations > Slack** | Bot token (`xoxb-`) with `chat:write` (+ `channels:history` for verification). Add `channels:read` (and `groups:read` for private channels) to pick the channel from a list; without them, type the channel ID. Settings warns when the bot is not in the chosen channel. `SLACK_BOT_TOKEN`/`SLACK_CHANNEL_ID` still work as a fallback |
+| Slack | **Settings > Integrations > Slack** | Bot token (`xoxb-`) with `chat:write` (+ `channels:history` for verification). Add `channels:read` (and `groups:read` for private channels) to pick the channel from a list; without them, type the channel ID. Settings warns when the bot is not in the chosen channel. `SLACK_BOT_TOKEN`/`SLACK_CHANNEL_ID` still work as a fallback. Behind HTTPS you can instead install your team's own Slack app with **Add to Slack** |
 | HubSpot | **Settings > Integrations > HubSpot** | Service key with `crm.objects.contacts.read`, `crm.objects.contacts.write`, `crm.schemas.contacts.read`; then choose the contact property that "Update contact" writes. `HUBSPOT_ACCESS_TOKEN` works as a fallback |
 | Shared folder | **Settings > Integrations > Shared folder** | A folder on the WorkFlowOS server (with Docker, mount it into the `api` and `worker` containers). `SHARED_FOLDER_PATH` works as a fallback. Set `SHARED_FOLDER_DIRECTORY` for the desktop agent so saving files there is observed |
 | CRM | `CRM_API_BASE_URL`, `CRM_WEB_BASE_URL` | Defaults to the bundled Demo CRM on port 8001 |

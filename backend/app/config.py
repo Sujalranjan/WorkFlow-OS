@@ -16,7 +16,7 @@ if os.getenv("WORKFLOWOS_SKIP_DOTENV", "").lower() not in ("1", "true", "yes"):
         load_dotenv(override=False)
 
 PROJECT_NAME = "WorkFlowOS Backend"
-VERSION = "0.1.0"
+VERSION = "1.0.0"
 ENVIRONMENT = os.getenv("ENVIRONMENT", "development")
 HOST = os.getenv("BACKEND_HOST", "127.0.0.1")
 PORT = int(os.getenv("BACKEND_PORT", "8000"))
@@ -46,6 +46,13 @@ EMBEDDED_WORKER = os.getenv("EMBEDDED_WORKER", "true").lower() in ("true", "1", 
 JOBS_INLINE = os.getenv("JOBS_INLINE", "false").lower() in ("true", "1", "yes")
 WORKER_LEASE_SECONDS = float(os.getenv("WORKER_LEASE_SECONDS", "60"))
 WORKER_POLL_SECONDS = float(os.getenv("WORKER_POLL_SECONDS", "1"))
+# A worker not seen for this long is reported as down (readiness, System page, metrics).
+WORKER_STALE_SECONDS = float(os.getenv("WORKER_STALE_SECONDS", "90"))
+WORKER_HEARTBEAT_SECONDS = float(os.getenv("WORKER_HEARTBEAT_SECONDS", "15"))
+# Prometheus metrics at /metrics, only for a caller sending "Authorization: Bearer <METRICS_TOKEN>".
+METRICS_TOKEN = os.getenv("METRICS_TOKEN", "").strip()
+# Slack channel for operational alerts when not set in Settings (Settings wins).
+ALERT_SLACK_CHANNEL = os.getenv("ALERT_SLACK_CHANNEL", "").strip()
 # Attempts for jobs that are safe to retry (live runs are never retried)
 JOB_MAX_ATTEMPTS = int(os.getenv("JOB_MAX_ATTEMPTS", "3"))
 
@@ -61,6 +68,10 @@ SESSION_COOKIE_NAME = "wfos_session"
 SESSION_TTL_HOURS = int(os.getenv("SESSION_TTL_HOURS", "12"))
 # Send the session cookie only over HTTPS. Set to true whenever the app is served over HTTPS.
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() in ("true", "1", "yes")
+# Largest request body the API accepts (bytes); larger requests get 413 before being read.
+MAX_REQUEST_BYTES = int(os.getenv("MAX_REQUEST_BYTES", str(2 * 1024 * 1024)))
+# Interactive API docs at /docs and /redoc (switch off in production if not needed).
+API_DOCS_ENABLED = os.getenv("API_DOCS_ENABLED", "true").lower() in ("true", "1", "yes")
 LOGIN_MAX_ATTEMPTS = int(os.getenv("LOGIN_MAX_ATTEMPTS", "5"))
 LOGIN_WINDOW_SECONDS = int(os.getenv("LOGIN_WINDOW_SECONDS", "900"))
 # Browser origins allowed to call the API with credentials (the dashboard's address).
@@ -89,5 +100,7 @@ SLACK_BOT_TOKEN = os.getenv("SLACK_BOT_TOKEN")
 SLACK_CHANNEL_ID = os.getenv("SLACK_CHANNEL_ID")
 SLACK_API_BASE_URL = os.getenv("SLACK_API_BASE_URL", "https://slack.com/api")
 SLACK_SCOPES = ["chat:write", "channels:history"]
+# Requested by "Add to Slack": post, read back what was posted (verification), list channels.
+SLACK_OAUTH_SCOPES = ["chat:write", "channels:history", "channels:read", "groups:read", "groups:history"]
 
 
