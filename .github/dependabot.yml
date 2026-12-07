@@ -23,7 +23,15 @@ updates:
     directory: /backend
     schedule:
       interval: monthly
+    ignore:
+      # The image's Python moves together with CI's (setup-python), deliberately.
+      - dependency-name: python
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: docker
     directory: /frontend
     schedule:
       interval: monthly
+    ignore:
+      # Stay on Node LTS lines; move to the next LTS deliberately.
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]
