@@ -19,7 +19,7 @@ cryptography>=50.0.2,<51.0.0
 # Gmail integration (read-only OAuth)
 google-api-python-client>=2.100.0,<3.0.0
 google-auth>=2.63.3,<3.0.0
-google-auth-oauthlib>=1.2.0,<2.0.0
+google-auth-oauthlib>=1.5.0,<2.0.0
 
 # Testing
 pytest>=9.2.0,<10.0.0
